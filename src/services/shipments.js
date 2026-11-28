@@ -5,17 +5,31 @@ const { generateTrackingNumber } = require('../utils/generateTrackingNumber');
 const MAX_SHORT_TEXT = 120;
 const MAX_PHONE_LENGTH = 32;
 const MAX_ADDRESS_LENGTH = 500;
+const MAX_NOTE_LENGTH = 500;
 const MAX_COLLISION_RETRIES = 3;
 
 const SHIPMENT_STATUSES = [
   'pending',
-  'picked_up',
+  'assigned',
   'in_transit',
-  'out_for_delivery',
   'delivered',
-  'cancelled',
   'failed',
+  'cancelled',
+  'returned',
 ];
+
+const ALLOWED_STATUS_TRANSITIONS = {
+  pending: ['assigned', 'cancelled'],
+  assigned: ['in_transit', 'cancelled'],
+  in_transit: ['delivered', 'failed'],
+  delivered: ['returned'],
+  failed: ['assigned', 'returned', 'cancelled'],
+  cancelled: [],
+  returned: [],
+};
+
+// Statuses this route does not directly transition to (handled by assignment/courier/other flows)
+const UNHANDLED_ROUTE_STATUSES = new Set(['assigned', 'pending', 'delivered', 'failed']);
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
@@ -110,6 +124,48 @@ function validateShipmentInput(body = {}) {
 
   data.weight_kg = weight;
   return data;
+}
+
+function validateStatusTransitionInput(body = {}) {
+  if (typeof body.status !== 'string' || !body.status.trim()) {
+    throw createHttpError('status is required', 400, 'VALIDATION_ERROR');
+  }
+
+  const targetStatus = body.status.trim();
+
+  if (!SHIPMENT_STATUSES.includes(targetStatus)) {
+    throw createHttpError(
+      `Invalid status. Allowed values: ${SHIPMENT_STATUSES.join(', ')}`,
+      400,
+      'VALIDATION_ERROR'
+    );
+  }
+
+  let note = null;
+  if (body.note !== undefined && body.note !== null) {
+    if (typeof body.note !== 'string') {
+      throw createHttpError('note must be a string', 400, 'VALIDATION_ERROR');
+    }
+    const trimmedNote = body.note.trim();
+    if (trimmedNote.length > MAX_NOTE_LENGTH) {
+      throw createHttpError(
+        `note must be at most ${MAX_NOTE_LENGTH} characters`,
+        400,
+        'VALIDATION_ERROR'
+      );
+    }
+    note = trimmedNote.length > 0 ? trimmedNote : null;
+  }
+
+  if (UNHANDLED_ROUTE_STATUSES.has(targetStatus)) {
+    throw createHttpError(
+      `Status '${targetStatus}' cannot be set directly via this endpoint`,
+      409,
+      'INVALID_STATUS_TRANSITION'
+    );
+  }
+
+  return { targetStatus, note };
 }
 
 function isTrackingNumberCollision(err) {
@@ -244,6 +300,36 @@ async function getShipmentById(rawId) {
   };
 }
 
+async function getShipmentEventsById(rawId) {
+  const shipmentId = parsePositiveInt(rawId, 'id');
+
+  const shipmentCheck = await pool.query(
+    'SELECT id FROM shipments WHERE id = $1',
+    [shipmentId]
+  );
+
+  if (shipmentCheck.rows.length === 0) {
+    throw createHttpError('Shipment not found', 404, 'NOT_FOUND');
+  }
+
+  const eventsResult = await pool.query(
+    `SELECT
+      id,
+      shipment_id,
+      from_status,
+      to_status,
+      changed_by,
+      note,
+      created_at
+    FROM shipment_events
+    WHERE shipment_id = $1
+    ORDER BY created_at ASC, id ASC`,
+    [shipmentId]
+  );
+
+  return eventsResult.rows;
+}
+
 async function listShipments(query = {}) {
   const conditions = [];
   const params = [];
@@ -328,10 +414,91 @@ async function listShipments(query = {}) {
   };
 }
 
+async function transitionShipmentStatus(rawId, body, actorUserId) {
+  if (!actorUserId) {
+    throw createHttpError('Authenticated user is required', 401, 'UNAUTHORIZED');
+  }
+
+  const shipmentId = parsePositiveInt(rawId, 'id');
+  const { targetStatus, note } = validateStatusTransitionInput(body);
+
+  return withTransaction(async (client) => {
+    const lockedResult = await client.query(
+      `SELECT
+        id,
+        tracking_number,
+        sender_name,
+        receiver_name,
+        receiver_phone,
+        pickup_address,
+        delivery_address,
+        weight_kg,
+        status,
+        created_by,
+        created_at,
+        updated_at
+      FROM shipments
+      WHERE id = $1
+      FOR UPDATE`,
+      [shipmentId]
+    );
+
+    if (lockedResult.rows.length === 0) {
+      throw createHttpError('Shipment not found', 404, 'NOT_FOUND');
+    }
+
+    const currentShipment = lockedResult.rows[0];
+    const currentStatus = currentShipment.status;
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentStatus] || [];
+
+    if (!allowedNext.includes(targetStatus)) {
+      throw createHttpError(
+        `Cannot transition shipment from '${currentStatus}' to '${targetStatus}'`,
+        409,
+        'INVALID_STATUS_TRANSITION'
+      );
+    }
+
+    if (currentStatus === 'assigned' && targetStatus === 'cancelled') {
+      // TODO(dispatch): Once dispatch exists, cancelling from 'assigned' must also close the active assignment.
+    }
+
+    const updatedResult = await client.query(
+      `UPDATE shipments
+      SET status = $1, updated_at = NOW()
+      WHERE id = $2
+      RETURNING *`,
+      [targetStatus, shipmentId]
+    );
+
+    await client.query(
+      `INSERT INTO shipment_events (
+        shipment_id,
+        from_status,
+        to_status,
+        changed_by,
+        note
+      ) VALUES ($1, $2, $3, $4, $5)`,
+      [
+        shipmentId,
+        currentStatus,
+        targetStatus,
+        actorUserId,
+        note ?? `Status changed from ${currentStatus} to ${targetStatus}`,
+      ]
+    );
+
+    return updatedResult.rows[0];
+  });
+}
+
 module.exports = {
+  ALLOWED_STATUS_TRANSITIONS,
   SHIPMENT_STATUSES,
   createShipment,
   getShipmentById,
+  getShipmentEventsById,
   listShipments,
+  transitionShipmentStatus,
   validateShipmentInput,
 };
