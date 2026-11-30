@@ -6,7 +6,7 @@ const {
   listShipmentsHandler,
   updateShipmentStatusHandler,
 } = require('../controllers/shipments');
-const authenticateToken = require('../middleware/authenticateToken');
+const {authenticateToken} = require('../middleware/authenticateToken');
 const { authorizeRoles } = require('../middleware/authorizeRoles');
 
 const router = express.Router();
