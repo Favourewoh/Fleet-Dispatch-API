@@ -184,3 +184,30 @@ An id that is not a positive whole number is malformed, so it returns 400 withou
 
 ### Who can read shipments for now
 Admins and dispatchers only. Couriers get access to their own assignments in the dispatch step, after assignments exist.
+
+
+## Fleet and Dispatch API: Step 9, shipment status changes
+
+### Why the allowed transitions are data in one constant
+The allowed moves from my spec live in one object, where each status lists the statuses it can go to. The status route and the dispatch step both read it, so there is one source of truth and no second list to drift out of date. A terminal status has an empty list, so every move out of it is refused.
+
+### Who may make each move
+Assigning and unassigning will only happen through the assign routes, and delivered and failed only through delivery attempts. This route handles only picked_up, in_transit and cancelled. Any other status returns 409, even if it is a valid status, because otherwise a shipment could be marked assigned with no assignment row, or delivered with no attempt record.
+
+### Why the status is read with FOR UPDATE inside the transaction
+Two people can change the same shipment at the same moment. If both read the status first and then updated it, both would pass the check against the old status. SELECT ... FOR UPDATE locks the row until my transaction ends, so the second request waits, then reads the new status and fails the transition check. The check and the update happen as one safe step. This is the same problem as the single-use reset token in my first project, but with two statements, so it needs a lock and a transaction instead of one UPDATE.
+
+### What happens when a move is refused
+A refused move returns 409 and changes nothing: no status update and no event row. If the code throws partway, the transaction rolls back, so the status and the event log can never disagree.
+
+### Why 400, 404 and 409 are different
+A malformed id or an unknown status is bad input (400). A shipment that does not exist is 404. A valid request that breaks a business rule, such as a move my table does not allow, is a conflict with the shipment's current state (409).
+
+### Why updated_at is set in the query
+DEFAULT now() only applies at insert, so the status UPDATE sets updated_at = NOW() itself.
+
+### What is deferred to dispatch
+Cancelling an assigned shipment must also close its assignment (completed_at). There is no assignments table yet, so a code comment marks the place. Courier access also waits for dispatch.
+
+### How I tested race conditions
+[Say here whether you ran two cancels at once, and what you saw: one 200 and one 409 with one event, or what actually happened.]
