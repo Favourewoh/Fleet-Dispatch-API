@@ -195,7 +195,7 @@ The allowed moves from my spec live in one object, where each status lists the s
 Assigning and unassigning will only happen through the assign routes, and delivered and failed only through delivery attempts. This route handles only picked_up, in_transit and cancelled. Any other status returns 409, even if it is a valid status, because otherwise a shipment could be marked assigned with no assignment row, or delivered with no attempt record.
 
 ### Why the status is read with FOR UPDATE inside the transaction
-Two people can change the same shipment at the same moment. If both read the status first and then updated it, both would pass the check against the old status. SELECT ... FOR UPDATE locks the row until my transaction ends, so the second request waits, then reads the new status and fails the transition check. The check and the update happen as one safe step. This is the same problem as the single-use reset token in my first project, but with two statements, so it needs a lock and a transaction instead of one UPDATE.
+The transaction makes the status update and the event insert all or nothing. That is a different protection from the lock. Two people can change the same shipment at the same moment, and if both read the status first and then updated it, both would pass the transition check against the old status, even though each transaction on its own was all or nothing. SELECT ... FOR UPDATE locks the row until my transaction ends, so the second request waits, then reads the new status and is checked against the truth. This is the same problem as the single-use reset token in my first project, but with two statements, so it needs a lock and a transaction instead of one UPDATE.
 
 ### What happens when a move is refused
 A refused move returns 409 and changes nothing: no status update and no event row. If the code throws partway, the transaction rolls back, so the status and the event log can never disagree.
@@ -210,4 +210,29 @@ DEFAULT now() only applies at insert, so the status UPDATE sets updated_at = NOW
 Cancelling an assigned shipment must also close its assignment (completed_at). There is no assignments table yet, so a code comment marks the place. Courier access also waits for dispatch.
 
 ### How I tested race conditions
-[Say here whether you ran two cancels at once, and what you saw: one 200 and one 409 with one event, or what actually happened.]
+I sent two requests for the same shipment at the same time. The one that reached the server first made the change, and the second waited, then worked from the first one's result, and got a 409. There was exactly one event for the change.
+
+
+## Fleet and Dispatch API: Step 10, vehicles and maintenance migrations
+
+### Why plate numbers are unique on one cleaned-up value
+A plain UNIQUE on plate_number is case-sensitive and counts spaces, so abc-123de, ABC-123DE and a plate with a stray trailing space would count as three vehicles. A unique index on UPPER(BTRIM(plate_number)) makes the database reject the second one. The index blocks duplicates but does not clean the stored value, so my code must still trim and uppercase the plate before saving and before every lookup.
+
+
+### Why status and type have CHECK constraints
+Vehicle status (available, in_use, maintenance), vehicle type, and maintenance status (open, completed) are limited by CHECKs, so the database rejects a typo even if my code has a bug. The values are kept in one constant in my code, with a comment above each CHECK saying the two must match. The status of a vehicle changes only inside the transaction of the event that causes it, which I enforce in code in the dispatch and maintenance steps.
+
+### Why a completed record must have serviced_at and an open one must not
+A table-level CHECK ties status to serviced_at, so a maintenance record can never say it is completed without saying when, or say it is open while carrying a completion date. This matters because my vehicle downtime report will use started_at and serviced_at, and a bad pair would corrupt the report.
+
+### Why only one open maintenance record per vehicle
+A partial unique index on vehicle_id where status is open makes the database refuse a second open record for the same vehicle. A vehicle cannot be in the shop twice. Completed records are not limited, so a vehicle keeps its full maintenance history.
+
+### Why NUMERIC(12, 2) for cost
+Money needs exact decimals, and NUMERIC stores them exactly where a floating-point type could add rounding errors. Two decimal places match how naira amounts are written. Cost may be NULL, because a record can be opened before the price is known, and CHECK (cost IS NULL OR cost >= 0) rejects negative amounts at the database level. The column holds a number only, so amounts are assumed to be in naira and the docs must say so.
+
+### Why RESTRICT on maintenance_records.vehicle_id
+Maintenance history is a record that should survive. RESTRICT makes the database refuse to delete a vehicle that has maintenance records, which matches my design: vehicles are retired, never hard-deleted. I tested it by trying to delete a vehicle with records, and the database refused.
+
+### How I checked the result
+I ran the migration up, down, and up again, then tried bad data by hand in psql (a duplicate plate in a different case, an invalid type and status, a second open record, a completed record with no serviced_at, and so on) and confirmed that the database refused each one.
