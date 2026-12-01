@@ -1,5 +1,5 @@
 const express = require('express');
-const { openMaintenanceHandler } = require('../controllers/maintenance');
+const { openMaintenanceHandler, completeMaintenanceHandler } = require('../controllers/maintenance');
 const {authenticateToken} = require('../middleware/authenticateToken');
 const { authorizeRoles } = require('../middleware/authorizeRoles');
 
@@ -12,4 +12,10 @@ router.post(
   openMaintenanceHandler
 );
 
+router.patch(
+  '/maintenance/:id/complete',
+  authenticateToken,
+  authorizeRoles('admin'),
+  completeMaintenanceHandler
+);
 module.exports = router;
