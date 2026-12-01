@@ -262,3 +262,29 @@ Default limit, the cap of 50 and the rejection of invalid values live in one hel
 
 ### Who can use these routes
 Creating and changing a vehicle is admin only. Reading and listing are open to admin and dispatcher. Couriers do not get vehicle access in v1.0.
+
+## Fleet and Dispatch API: Step 12, maintenance routes
+
+### Why opening maintenance is one transaction
+Opening maintenance creates a record and changes the vehicle's status to maintenance. If only one of them happened, the record and the vehicle would disagree: a vehicle shown as available while it is in the shop, or a status of maintenance with no record behind it. Both happen inside one transaction, so either both are saved or neither is.
+
+### Why the vehicle is locked with FOR UPDATE
+Two admins could open maintenance on the same vehicle at the same moment. Without a lock, both would read the status as available and both would pass the check. SELECT ... FOR UPDATE on the vehicle row makes the second request wait, then read the new status and get a 409. The database also has a partial unique index allowing only one open record per vehicle, so it would refuse the second record even if my code slipped, but the lock lets me return a clean 409 first.
+
+### Why vehicle first, then the maintenance record
+Completing a record needs both rows. If one request locked the record first and another locked the vehicle first, each could end up holding one lock while waiting for the other, and neither would ever finish (a deadlock). I always lock the vehicle first and the record second, in both routes, so two requests can only wait in line.
+
+### Why an in_use vehicle returns 409, not 400
+The request is well formed, so it is not bad input. It is refused because of the vehicle's current state, which is a conflict. Until assignments exist, the in_use status stands in for "has an active assignment", and dispatch must keep both in step.
+
+### What completing a record changes
+Completing sets the record to completed with serviced_at = NOW(), saves the optional cost (NUMERIC, not negative, at most two decimals) and next_due_at, and returns the vehicle to available. A record that is already completed returns 409 and changes nothing.
+
+### Why a refused request writes nothing
+Every check runs before any write, and the whole thing sits inside one transaction. If a check fails or the code throws, the transaction rolls back, so no record is written and no status is changed.
+
+### Why a vehicle can have many records but one open one
+Completed records are history and are never limited, so a vehicle keeps its full service record. Only one open record is allowed at a time, because a vehicle cannot be in the shop twice.
+
+### How I tested race conditions
+I sent two requests to open maintenance on the same available vehicle at the same moment. One returned 201 and the other 409, and the table held exactly one open record. The lock made the second request wait, read the new status, and fail the check.
