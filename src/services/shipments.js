@@ -1,6 +1,7 @@
 const { pool } = require('../db');
 const { withTransaction } = require('../db/transaction');
 const { generateTrackingNumber } = require('../utils/generateTrackingNumber');
+const { parsePositiveInt, parsePagination } = require('../utils/pagination');
 
 const MAX_SHORT_TEXT = 120;
 const MAX_PHONE_LENGTH = 32;
@@ -42,24 +43,6 @@ function createHttpError(message, statusCode, code) {
     err.code = code;
   }
   return err;
-}
-
-function parsePositiveInt(value, fieldName) {
-  if (typeof value === 'number') {
-    if (!Number.isInteger(value) || value <= 0) {
-      throw createHttpError(`${fieldName} must be a positive integer`, 400, 'VALIDATION_ERROR');
-    }
-    return value;
-  }
-
-  if (typeof value === 'string' && /^[1-9]\d*$/.test(value.trim())) {
-    const parsed = Number(value.trim());
-    if (Number.isSafeInteger(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-
-  throw createHttpError(`${fieldName} must be a positive integer`, 400, 'VALIDATION_ERROR');
 }
 
 function parseFilterDate(rawValue, paramName, isEndOfDay = false) {
@@ -365,12 +348,7 @@ async function listShipments(query = {}) {
     throw createHttpError('from date must not be after to date', 400, 'VALIDATION_ERROR');
   }
 
-  const page = query.page === undefined ? DEFAULT_PAGE : parsePositiveInt(query.page, 'page');
-  const rawLimit =
-    query.limit === undefined ? DEFAULT_LIMIT : parsePositiveInt(query.limit, 'limit');
-  const limit = Math.min(rawLimit, MAX_LIMIT);
-  const offset = (page - 1) * limit;
-
+  const { page, limit, offset } = parsePagination(query);
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
   const countResult = await pool.query(
