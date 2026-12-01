@@ -236,3 +236,29 @@ Maintenance history is a record that should survive. RESTRICT makes the database
 
 ### How I checked the result
 I ran the migration up, down, and up again, then tried bad data by hand in psql (a duplicate plate in a different case, an invalid type and status, a second open record, a completed record with no serviced_at, and so on) and confirmed that the database refused each one.
+
+## Fleet and Dispatch API: Step 11, vehicle routes
+
+### Why vehicle types and statuses live in one constant
+The allowed values are kept in one constant in my code, matching the database CHECKs, with a comment saying the two must match. Validation, filters and the error messages all read the same list, so adding a value means changing one list and writing one migration.
+
+### Why plates are normalised in code as well as in the index
+The unique index is on UPPER(BTRIM(plate_number)), so the database refuses duplicates that differ only by case or surrounding spaces. The index does not clean the stored value, so a small function trims and uppercases the plate before every insert, update and lookup. The stored value, the index and the search all agree.
+
+### Why the duplicate-plate 409 checks the constraint name
+Error code 23505 means a unique violation, but it does not say which one. I return 409 only when error.constraint is the plate index, and every other error returns the fixed 500 message, so an unrelated failure is never reported as a duplicate plate.
+
+### Why PATCH on a vehicle cannot change status
+A vehicle's status changes only as a result of events inside their own transactions: dispatch sets in_use, ending an assignment sets available, and maintenance sets maintenance or available. If PATCH could set status directly, a caller could bypass those workflows and leave a vehicle's status out of sync with its active assignments or maintenance records. PATCH changes plate_number and type only.
+
+### Why unknown fields return 400
+If a body contains a field the route does not allow, I return 400 with VALIDATION_ERROR instead of ignoring it. Silently ignoring it hides a mistake in the caller's code, because a caller who sends status and gets a 200 might believe the status changed. POST /vehicles, PATCH /vehicles/:id and POST /shipments follow the same rule, so callers get the same behavior from every route.
+
+### How the dynamic UPDATE is built
+I add a column to the SET list only when the caller sent it. Each gets the next numbered placeholder, the values live in a matching array, and the id is the last placeholder. updated_at = NOW() is set in the query, because the default only applies at insert.
+
+### Why the pagination logic is shared
+Default limit, the cap of 50 and the rejection of invalid values live in one helper (src/utils/pagination.js). The vehicles list and the shipments list both use it, so their limits and error handling cannot drift apart.
+
+### Who can use these routes
+Creating and changing a vehicle is admin only. Reading and listing are open to admin and dispatcher. Couriers do not get vehicle access in v1.0.
