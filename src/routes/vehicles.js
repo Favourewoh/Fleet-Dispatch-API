@@ -5,7 +5,7 @@ const {
   getVehicleByIdHandler,
   updateVehicleHandler,
 } = require('../controllers/vehicles');
-const authenticateToken = require('../middleware/authenticateToken');
+const {authenticateToken} = require('../middleware/authenticateToken');
 const { authorizeRoles } = require('../middleware/authorizeRoles');
 
 const router = express.Router();
