@@ -288,3 +288,29 @@ Completed records are history and are never limited, so a vehicle keeps its full
 
 ### How I tested race conditions
 I sent two requests to open maintenance on the same available vehicle at the same moment. One returned 201 and the other 409, and the table held exactly one open record. The lock made the second request wait, read the new status, and fail the check.
+
+## Fleet and Dispatch API: Step 13, assignments migration
+
+### Why three partial unique indexes
+An active assignment is one where completed_at IS NULL. A partial unique index on courier_id, one on vehicle_id and one on shipment_id, each limited to those rows, means the database itself refuses a second active assignment for the same courier, vehicle or shipment. My code will check first and return a clean 409, but two requests arriving at the same moment could both pass the check, so the index is the safety net that cannot be bypassed. Closed assignments are not limited, so a courier, a vehicle and a shipment keep their full history.
+
+### Why completed_at decides whether an assignment is active
+completed_at stays NULL while the assignment is active and is set by every event that ends it: unassigning, a delivered or failed attempt, or cancelling an assigned shipment. If an event forgot to set it, the courier, vehicle and shipment would stay locked by the indexes forever, and a failed shipment could never be reassigned. A re-attempt after failed creates a new row, because the old one is history.
+
+### Why a CHECK on the two dates
+CHECK (completed_at IS NULL OR completed_at >= assigned_at) stops an assignment from ending before it began, which would corrupt any report that measures how long deliveries take.
+
+### Why TIMESTAMPTZ for both dates
+Both columns store an exact moment, so ordering stays correct whichever environment runs the code. assigned_at is NOT NULL with a default of NOW(), and completed_at is nullable until the assignment finishes.
+
+### Why RESTRICT on all three foreign keys
+Assignment history is a record that should survive. RESTRICT makes the database refuse to delete a shipment, vehicle or user that an assignment points to. That matches my design: shipments are cancelled, vehicles are retired, and users are deactivated, never hard-deleted.
+
+### What the database cannot enforce
+A foreign key from courier_id to users only proves the user exists, not that the user's role is courier. I tested this by inserting an assignment for a dispatcher by hand, and the database accepted it. So the dispatch service checks, inside the same transaction, that the user's role is courier (and that the account is active) before inserting.
+
+### Why assigned_by is not stored
+shipment_events already records who changed the status and when, so storing the same fact in a second table would risk the two disagreeing. The courier and vehicle ids go in the event's note, so the history reads clearly on its own.
+
+### How I tested the indexes one at a time
+Each test changed only one of the three columns between two inserts, so the error named the one index I was testing, and a failure could not be passing for the wrong reason.
