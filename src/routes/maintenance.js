@@ -1,5 +1,5 @@
 const express = require('express');
-const { openMaintenanceHandler, completeMaintenanceHandler } = require('../controllers/maintenance');
+const { openMaintenanceHandler, completeMaintenanceHandler, listVehicleMaintenanceHandler } = require('../controllers/maintenance');
 const {authenticateToken} = require('../middleware/authenticateToken');
 const { authorizeRoles } = require('../middleware/authorizeRoles');
 
@@ -18,4 +18,12 @@ router.patch(
   authorizeRoles('admin'),
   completeMaintenanceHandler
 );
+
+router.get(
+  '/vehicles/:id/maintenance',
+  authenticateToken,
+  authorizeRoles('admin', 'dispatcher'),
+  listVehicleMaintenanceHandler
+);
+
 module.exports = router;

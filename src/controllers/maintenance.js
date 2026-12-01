@@ -1,4 +1,4 @@
-const { openMaintenance, completeMaintenance } = require('../services/maintenance');
+const { openMaintenance, completeMaintenance, listVehicleMaintenance } = require('../services/maintenance');
 
 async function openMaintenanceHandler(req, res, next) {
   try {
@@ -18,7 +18,24 @@ async function completeMaintenanceHandler(req, res, next) {
   }
 }
 
+async function listVehicleMaintenanceHandler(req, res, next) {
+  try {
+    const result = await listVehicleMaintenance(req.params.id, req.query);
+    return res.status(200).json({
+      data: result.items,
+      meta: {
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   openMaintenanceHandler,
-  completeMaintenanceHandler
+  completeMaintenanceHandler,
+  listVehicleMaintenanceHandler
 };

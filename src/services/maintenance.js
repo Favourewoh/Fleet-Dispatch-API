@@ -1,7 +1,8 @@
 const { pool } = require('../db');
 const { withTransaction } = require('../db/transaction');
-const { parsePositiveInt } = require('../utils/pagination');
+const { parsePositiveInt, parsePagination } = require('../utils/pagination');
 const { VEHICLE_STATUSES } = require('./vehicles');
+
 
 const MAINTENANCE_STATUSES = ['open', 'completed'];
 const OPEN_MAINTENANCE_INDEX_NAME = 'uq_maintenance_records_one_open_per_vehicle';
@@ -283,9 +284,58 @@ async function completeMaintenance(rawMaintenanceId, body = {}) {
   }
 }
 
+async function listVehicleMaintenance(rawVehicleId, query = {}) {
+  const vehicleId = parsePositiveInt(rawVehicleId, 'id');
+  const { page, limit, offset } = parsePagination(query);
+
+  const vehicleResult = await pool.query(
+    `SELECT id
+    FROM vehicles
+    WHERE id = $1`,
+    [vehicleId]
+  );
+
+  if (vehicleResult.rows.length === 0) {
+    throw createHttpError('Vehicle not found', 404, 'NOT_FOUND');
+  }
+
+  const countResult = await pool.query(
+    `SELECT COUNT(*)::int AS total
+    FROM maintenance_records
+    WHERE vehicle_id = $1`,
+    [vehicleId]
+  );
+  const total = countResult.rows[0].total;
+
+  const recordsResult = await pool.query(
+    `SELECT
+      id,
+      vehicle_id,
+      description,
+      cost,
+      status,
+      started_at,
+      serviced_at,
+      next_due_at
+    FROM maintenance_records
+    WHERE vehicle_id = $1
+    ORDER BY started_at DESC, id DESC
+    LIMIT $2 OFFSET $3`,
+    [vehicleId, limit, offset]
+  );
+
+  return {
+    items: recordsResult.rows,
+    total,
+    page,
+    limit,
+  };
+}
+
 module.exports = {
   MAINTENANCE_STATUSES,
   VEHICLE_STATUSES,
   openMaintenance,
-  completeMaintenance
+  completeMaintenance,
+  listVehicleMaintenance
 };
