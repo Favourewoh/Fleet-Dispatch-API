@@ -12,7 +12,7 @@ const { authorizeRoles } = require('../middleware/authorizeRoles');
 const router = express.Router();
 
 router.post(
-  '/create',
+  '/',
   authenticateToken,
   authorizeRoles('admin', 'dispatcher'),
   createShipmentHandler
