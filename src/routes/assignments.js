@@ -1,5 +1,5 @@
 const express = require('express');
-const { assignShipmentHandler } = require('../controllers/assignments');
+const { assignShipmentHandler, unassignShipmentHandler } = require('../controllers/assignments');
 const {authenticateToken} = require('../middleware/authenticateToken');
 const { authorizeRoles } = require('../middleware/authorizeRoles');
 
@@ -10,6 +10,13 @@ router.post(
   authenticateToken,
   authorizeRoles('admin', 'dispatcher'),
   assignShipmentHandler
+);
+
+router.post(
+  '/shipments/:id/unassign',
+  authenticateToken,
+  authorizeRoles('admin', 'dispatcher'),
+  unassignShipmentHandler
 );
 
 module.exports = router;

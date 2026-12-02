@@ -186,7 +186,122 @@ async function assignShipment(rawShipmentId, body = {}, actor = {}) {
   }
 }
 
+async function unassignShipment(rawShipmentId, body = {}, actor = {}) {
+  const shipmentId = parsePositiveInt(rawShipmentId, 'id');
+  assertAllowedFields(body, []);
+
+  try {
+    return await withTransaction(async (client) => {
+      // Dispatch lock order: 1. shipments -> 2. vehicles -> 3. users (courier)
+      const shipmentResult = await client.query(
+        `SELECT id, status
+        FROM shipments
+        WHERE id = $1
+        FOR UPDATE`,
+        [shipmentId]
+      );
+
+      if (shipmentResult.rows.length === 0) {
+        throw createHttpError('Shipment not found', 404, 'NOT_FOUND');
+      }
+
+      const shipment = shipmentResult.rows[0];
+      if (shipment.status !== 'assigned') {
+        throw createHttpError(
+          `Cannot unassign shipment when status is '${shipment.status}'`,
+          409,
+          'INVALID_SHIPMENT_STATUS'
+        );
+      }
+
+      const activeAssignmentResult = await client.query(
+        `SELECT id, shipment_id, courier_id, vehicle_id, assigned_at, completed_at
+        FROM assignments
+        WHERE shipment_id = $1 AND completed_at IS NULL
+        FOR UPDATE`,
+        [shipmentId]
+      );
+
+      if (activeAssignmentResult.rows.length === 0) {
+        throw createHttpError(
+          'No active assignment found for this shipment',
+          409,
+          'NO_ACTIVE_ASSIGNMENT'
+        );
+      }
+
+      const activeAssignment = activeAssignmentResult.rows[0];
+
+      // Lock vehicle second, then courier third
+      await client.query(
+        `SELECT id, status
+        FROM vehicles
+        WHERE id = $1
+        FOR UPDATE`,
+        [activeAssignment.vehicle_id]
+      );
+
+      await client.query(
+        `SELECT id
+        FROM users
+        WHERE id = $1
+        FOR UPDATE`,
+        [activeAssignment.courier_id]
+      );
+
+      const closedAssignmentResult = await client.query(
+        `UPDATE assignments
+        SET completed_at = NOW()
+        WHERE id = $1
+        RETURNING
+          id,
+          shipment_id,
+          courier_id,
+          vehicle_id,
+          assigned_at,
+          completed_at`,
+        [activeAssignment.id]
+      );
+
+      await client.query(
+        `UPDATE vehicles
+        SET status = 'available', updated_at = NOW()
+        WHERE id = $1`,
+        [activeAssignment.vehicle_id]
+      );
+
+      await client.query(
+        `UPDATE shipments
+        SET status = 'pending', updated_at = NOW()
+        WHERE id = $1`,
+        [shipmentId]
+      );
+
+      const note = `Unassigned courier #${activeAssignment.courier_id} and vehicle #${activeAssignment.vehicle_id} from shipment #${shipmentId}`;
+      await client.query(
+        `INSERT INTO shipment_events (
+          shipment_id,
+          from_status,
+          to_status,
+          actor_id,
+          note
+        ) VALUES ($1, 'assigned', 'pending', $2, $3)`,
+        [shipmentId, actor.id || null, note]
+      );
+
+      return closedAssignmentResult.rows[0];
+    });
+  } catch (err) {
+    if (err && err.statusCode) {
+      throw err;
+    }
+
+    throw createHttpError('Internal server error', 500, 'INTERNAL_SERVER_ERROR');
+  }
+}
+
 module.exports = {
   ASSIGNABLE_SHIPMENT_STATUSES,
   assignShipment,
+  unassignShipment
 };
