@@ -32,10 +32,6 @@ const ALLOWED_STATUS_TRANSITIONS = {
 // Statuses this route does not directly transition to (handled by assignment/courier/other flows)
 const UNHANDLED_ROUTE_STATUSES = new Set(['assigned', 'pending', 'delivered', 'failed']);
 
-const DEFAULT_PAGE = 1;
-const DEFAULT_LIMIT = 20;
-const MAX_LIMIT = 50;
-
 function createHttpError(message, statusCode, code) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -437,8 +433,60 @@ async function transitionShipmentStatus(rawId, body, actorUserId) {
       );
     }
 
+    let eventNote = note ?? `Status changed from ${currentStatus} to ${targetStatus}`;
+
     if (currentStatus === 'assigned' && targetStatus === 'cancelled') {
-      // TODO(dispatch): Once dispatch exists, cancelling from 'assigned' must also close the active assignment.
+      const assignmentResult = await client.query(
+        `SELECT id, shipment_id, courier_id, vehicle_id
+        FROM assignments
+        WHERE shipment_id = $1 AND completed_at IS NULL
+        FOR UPDATE`,
+        [shipmentId]
+      );
+
+      if (assignmentResult.rows.length === 0) {
+        throw createHttpError(
+          'Assigned shipment has no active assignment to close',
+          409,
+          'MISSING_ACTIVE_ASSIGNMENT'
+        );
+      }
+
+      const activeAssignment = assignmentResult.rows[0];
+
+      // Lock vehicle second, then courier third
+      await client.query(
+        `SELECT id, status
+        FROM vehicles
+        WHERE id = $1
+        FOR UPDATE`,
+        [activeAssignment.vehicle_id]
+      );
+
+      await client.query(
+        `SELECT id
+        FROM users
+        WHERE id = $1
+        FOR UPDATE`,
+        [activeAssignment.courier_id]
+      );
+
+      await client.query(
+        `UPDATE assignments
+        SET completed_at = NOW()
+        WHERE id = $1`,
+        [activeAssignment.id]
+      );
+
+      await client.query(
+        `UPDATE vehicles
+        SET status = 'available', updated_at = NOW()
+        WHERE id = $1`,
+        [activeAssignment.vehicle_id]
+      );
+
+      const dispatchSummary = `Closed assignment #${activeAssignment.id} (courier #${activeAssignment.courier_id}, vehicle #${activeAssignment.vehicle_id}; vehicle set to available)`;
+      eventNote = note ? `${note} (${dispatchSummary})` : dispatchSummary;
     }
 
     const updatedResult = await client.query(
@@ -462,7 +510,7 @@ async function transitionShipmentStatus(rawId, body, actorUserId) {
         currentStatus,
         targetStatus,
         actorUserId,
-        note ?? `Status changed from ${currentStatus} to ${targetStatus}`,
+        eventNote,
       ]
     );
 
