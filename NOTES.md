@@ -314,3 +314,35 @@ shipment_events already records who changed the status and when, so storing the 
 
 ### How I tested the indexes one at a time
 Each test changed only one of the three columns between two inserts, so the error named the one index I was testing, and a failure could not be passing for the wrong reason.
+
+## Fleet and Dispatch API: Step 14, assigning and unassigning shipments
+
+### Why assigning is one transaction with locks
+Assigning checks the shipment, the vehicle and the courier, then writes an assignment, changes two statuses and logs an event. If any step failed halfway, the data would disagree: a vehicle in use with no assignment, or a shipment assigned to nobody. All of it sits inside one transaction, so either everything is saved or nothing is. The shipment and the vehicle rows are locked with FOR UPDATE, so two requests cannot both pass the same check.
+
+### Why shipment first, then vehicle
+Every dispatch route locks the shipment first and the vehicle second. The maintenance routes lock only the vehicle, so two requests can only wait in a line and never in a circle (a deadlock). The order is written as a comment at the top of the dispatch code.
+
+### Why the code still catches unique violations
+The courier row is not locked, so two requests for the same courier on different shipments can both pass my check before either commits. The partial unique index then refuses the second one. I catch error 23505 on the three index names (courier, vehicle and shipment) and return 409 instead of letting it become a 500, so the database is the final authority and the caller still gets a clear answer. In the same-courier race, one request returned 201 and the other 409.
+
+### Why the courier is checked in code
+A foreign key proves only that the user exists. Inside the transaction I check that the user's role is courier and that the account is active. A courier or vehicle id that does not exist returns 404, because the referenced resource cannot be found. A user who exists but is not an active courier returns 409, because the request is valid and conflicts with the requirement that dispatch goes to an active courier.
+
+### Why a refused request writes nothing
+Every check runs before any write, and everything sits in one transaction. A refusal returns 409 (or 404 or 400) without inserting a row or changing a status, and an error partway rolls everything back.
+
+### What unassigning does
+Unassigning is allowed only for an assigned shipment. It closes the active assignment with completed_at = NOW(), frees the vehicle, sets the shipment back to pending, and logs an event. The old assignment row stays as history, and a new assignment creates a new row.
+
+### Why cancelling an assigned shipment closes its assignment
+If a cancelled shipment's assignment stayed open (completed_at still NULL) and the vehicle stayed in use, the partial unique indexes would keep the courier and the vehicle locked, and nothing could free them. Cancelling therefore closes the assignment and frees the vehicle in the same transaction. Cancelling a pending shipment works as before.
+
+### Why a failed shipment can be assigned again
+A failed shipment can move to assigned, which creates a new assignment row, because the old one was closed when the delivery failed. The old row remains as history.
+
+### What v1.0 cannot do yet
+Nothing can mark a shipment delivered or failed until delivery attempts exist in v1.1. A vehicle assigned to a shipment that reaches in_transit stays in use until then.
+
+### How I tested race conditions
+I sent pairs of requests at the same moment. Two assigns for the same shipment, the same courier, or the same vehicle each returned one 201 and one 409, with a single open assignment. An assign against an open-maintenance request on the same vehicle returned one success and one 409, and the vehicle never ended up in use with an open maintenance record. An assign against a cancel of the same shipment ended in a consistent state either way.
