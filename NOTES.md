@@ -346,3 +346,23 @@ Nothing can mark a shipment delivered or failed until delivery attempts exist in
 
 ### How I tested race conditions
 I sent pairs of requests at the same moment. Two assigns for the same shipment, the same courier, or the same vehicle each returned one 201 and one 409, with a single open assignment. An assign against an open-maintenance request on the same vehicle returned one success and one 409, and the vehicle never ended up in use with an open maintenance record. An assign against a cancel of the same shipment ended in a consistent state either way.
+
+## Fleet and Dispatch API: Step 15, courier routes
+
+### Why couriers have their own route for assignments
+GET /couriers/me/assignments reads the courier's id from req.user.id, which comes from the verified token, never from the URL or the body, so a courier cannot ask for someone else's list. It returns only what a courier needs (tracking number, status, receiver name and delivery address), with the active assignment first and then history, using the shared pagination helper. Sender details, other couriers' data and user columns are never returned.
+
+### Why couriers cannot read shipments directly
+GET /shipments, GET /shipments/:id and its events route stay closed to couriers (403). A courier's own route already shows what they need, and the full shipment record includes data a courier should not see.
+
+### Which moves a courier may make
+A courier can set picked_up and in_transit on a shipment with an active assignment to that courier. A courier cannot cancel (403), because cancelling is a staff decision. Moves the route does not handle (assigned, pending, delivered, failed) return 409, since delivered and failed will only come from delivery attempts in v1.1.
+
+### Why someone else's shipment returns 404
+If a courier got a 403 for someone else's shipment and a 404 for a missing one, the difference would tell them which shipment ids exist. A missing shipment, a pending one nobody holds, someone else's, and one whose assignment is closed all return the same 404 with the same body, so the courier learns nothing about shipments that are not theirs.
+
+### Why the ownership check is inside the transaction, after the lock
+The shipment row is locked first, and only then do I look for an active assignment to this courier. If I checked before locking, a dispatcher could unassign the shipment, or assign it to someone else, between my check and my update, and the courier would change a shipment that is no longer theirs. With the lock, the second request waits and then sees the true state.
+
+### How I tested race conditions
+I sent a courier's picked_up request and a dispatcher's unassign for the same shipment at the same moment. One succeeded and the other was refused ([409 or 404, whichever you saw]), and the shipment never ended up picked_up with a closed assignment. I also sent two identical picked_up requests from one courier: one returned 200 and the other 409, and only one event was written.
