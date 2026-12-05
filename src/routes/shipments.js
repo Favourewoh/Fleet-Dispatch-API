@@ -35,7 +35,7 @@ router.get(
 router.patch(
   '/:id/status',
   authenticateToken,
-  authorizeRoles('admin', 'dispatcher'),
+  authorizeRoles('admin', 'dispatcher', 'courier'),
   updateShipmentStatusHandler
 );
 
