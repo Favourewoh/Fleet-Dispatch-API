@@ -388,7 +388,10 @@ async function listShipments(query = {}) {
   };
 }
 
-async function transitionShipmentStatus(rawId, body, actorUserId) {
+
+const COURIER_ALLOWED_TARGET_STATUSES = ['picked_up', 'in_transit'];
+
+async function transitionShipmentStatus(rawId, body, actorUserId, actorRole) {
   if (!actorUserId) {
     throw createHttpError('Authenticated user is required', 401, 'UNAUTHORIZED');
   }
@@ -396,7 +399,16 @@ async function transitionShipmentStatus(rawId, body, actorUserId) {
   const shipmentId = parsePositiveInt(rawId, 'id');
   const { targetStatus, note } = validateStatusTransitionInput(body);
 
+  if (actorRole === 'courier' && targetStatus === 'cancelled') {
+    throw createHttpError(
+      'Couriers are not allowed to cancel shipments',
+      403,
+      'FORBIDDEN_STATUS_TARGET'
+    );
+  }
+
   return withTransaction(async (client) => {
+    // Dispatch lock order: 1. shipments -> 2. vehicles -> 3. users (courier)
     const lockedResult = await client.query(
       `SELECT
         id,
@@ -423,6 +435,33 @@ async function transitionShipmentStatus(rawId, body, actorUserId) {
 
     const currentShipment = lockedResult.rows[0];
     const currentStatus = currentShipment.status;
+
+    if (actorRole === 'courier') {
+      // Ownership check inside the same transaction & lock as the shipment status change
+      const ownershipResult = await client.query(
+        `SELECT id, courier_id, vehicle_id
+        FROM assignments
+        WHERE shipment_id = $1
+          AND courier_id = $2
+          AND completed_at IS NULL
+        FOR UPDATE`,
+        [shipmentId, actorUserId]
+      );
+
+      if (ownershipResult.rows.length === 0) {
+        // Return 404 so couriers cannot discover shipment IDs they do not own
+        throw createHttpError('Shipment not found', 404, 'NOT_FOUND');
+      }
+
+      if (!COURIER_ALLOWED_TARGET_STATUSES.includes(targetStatus)) {
+        throw createHttpError(
+          `Couriers cannot transition shipment to '${targetStatus}'`,
+          409,
+          'INVALID_STATUS_TRANSITION'
+        );
+      }
+    }
+
     const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentStatus] || [];
 
     if (!allowedNext.includes(targetStatus)) {
