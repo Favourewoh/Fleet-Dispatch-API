@@ -157,7 +157,7 @@ async function assignShipment(rawShipmentId, body = {}, actor = {}) {
           shipment_id,
           from_status,
           to_status,
-          actor_id,
+          changed_by,
           note
         ) VALUES ($1, $2, 'assigned', $3, $4)`,
         [shipmentId, shipment.status, actor.id || null, note]
@@ -283,7 +283,7 @@ async function unassignShipment(rawShipmentId, body = {}, actor = {}) {
           shipment_id,
           from_status,
           to_status,
-          actor_id,
+          changed_by,
           note
         ) VALUES ($1, 'assigned', 'pending', $2, $3)`,
         [shipmentId, actor.id || null, note]
