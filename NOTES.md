@@ -366,3 +366,35 @@ The shipment row is locked first, and only then do I look for an active assignme
 
 ### How I tested race conditions
 I sent a courier's picked_up request and a dispatcher's unassign for the same shipment at the same moment. One succeeded and the other was refused ([409 or 404, whichever you saw]), and the shipment never ended up picked_up with a closed assignment. I also sent two identical picked_up requests from one courier: one returned 200 and the other 409, and only one event was written.
+
+## Fleet and Dispatch API: Step 16, automated concurrency tests
+
+### Why I wrote tests for the races
+I proved the races by hand with two Postman tabs, but a hand test is gone the moment I change the code. These tests send pairs of requests at the same moment and run every time I run npm test, so if I remove a lock or an index later, the test fails before the mistake reaches production.
+
+### Why a separate test database and a safety guard
+The tests delete every row between runs. A mistyped connection string could wipe my development data or the live database. The test setup reads TEST_DATABASE_URL, refuses to run unless the database name contains "test", and sets DATABASE_URL to that value, so the app's own pool connects to the test database. I tested the guard by pointing it at a database without "test" in its name, and the setup threw before any row was deleted.
+
+### Why the app is separate from the server
+The Express app lives in its own file and is exported, and a small file starts it with app.listen. Supertest can then call the app directly without a real port, so tests do not clash with a running server. After the split, the dev server still starts, /health returns 200 and login works.
+
+### Why each race is repeated
+A race can pass by luck once. Each race test runs 5 times from clean data, so a missing lock is very likely to show up.
+
+### What each race test asserts
+It collects both responses and sorts the status codes, because I cannot predict which request wins. It checks the codes (one success and one 409) and then reads the database, to confirm there is exactly one open assignment, one event, or one open maintenance record, and that no vehicle is in use with an open maintenance record.
+
+### Why the tests run one file at a time
+All the tests share one database, so running files in parallel would let them delete each other's rows. The test script uses --runInBand.
+
+### Proving that the tests can fail
+A test that cannot fail proves nothing, because it would give false assurance that concurrent requests are safe. I removed FOR UPDATE from the assign route, and a race test failed. I restored it, dropped one partial unique index in the test database, and a race test failed again. I then undid both changes, and the broken versions were never committed.
+
+### How stable the suite is
+The full suite takes about 20 seconds and Jest exits on its own. I ran it five times in a row with the same result each time, so the suite is not flaky, and cleanup between tests works.
+
+### What the test files contain
+Only fake emails and a throwaway password. The JWT secret comes from the environment, and TEST_DATABASE_URL appears in .env.example as a name only.
+
+### What these tests do not cover
+They cover dispatch and maintenance races on one server and one database, using my local setup. They do not cover many app instances, a slow network, or Neon's pooled connections, so the live deployment is checked separately after I deploy.
